@@ -1,0 +1,23 @@
+# Local Python environment
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Credentials and machine-specific settings
+.env
+.env.*
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Data, model weights, predictions and local runs
+Tweets.csv
+*.zip
+*.gguf
+*.safetensors
+cache_*.jsonl
+results/
+*.log
