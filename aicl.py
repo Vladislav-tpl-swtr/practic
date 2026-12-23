@@ -2,6 +2,7 @@
 from collections import Counter
 from contextlib import contextmanager, closing
 from datetime import datetime
+import csv
 import hashlib
 import html
 import json
@@ -18,20 +19,28 @@ import model_queue as mq
 
 MODELS = mq.PREFERRED
 EMBED = 'text-embedding-nomic-embed-text-v1.5'
-POLICIES = ('random', 'committee', 'diversity', 'hybrid')
+POLICIES = ('random', 'committee', 'diversity', 'hybrid', 'balanced', 'balanced_hybrid')
+VOTING = ('committee', 'hybrid', 'balanced', 'balanced_hybrid')
 # Candidate pool size, evaluation sample size, cumulative label budgets.
 PROFILES = {'quick': (8, 6, (3,)), 'pilot': (24, 30, (3, 6, 12)),
-            'full': (60, 1000, (3, 6, 12))}
+            'medium': (80, 100, (3, 6, 12)),
+            'full': (120, 1000, (3, 6, 12))}
 SEED = 44
 ICL_CONTEXT = 4096
 
 
-def partition(lab, rows, profile):
+def partition(lab, rows, profile, seed=SEED):
     n, size, _ = PROFILES[profile]
     pool, test = lab.split(rows)
     # Reserve the same candidate set and validation block across all profiles.
     order = np.random.default_rng(SEED).permutation(pool)
-    candidates = order[:n].tolist()
+    # Preserve the v0.3 validation samples, including across pool seeds.
+    available = np.concatenate((order[:60], order[160:]))
+    if seed != SEED:
+        available = np.random.default_rng(seed).permutation(available)
+    candidates = available[:n].tolist()
+    if len(candidates) != n:
+        raise ValueError('Недостаточно кандидатов')
     if profile == 'full':
         _, sample = train_test_split(test, test_size=size, random_state=SEED,
                                      stratify=[rows[i][2] for i in test])
@@ -47,20 +56,41 @@ def entropy(votes):
     return -sum(x * math.log(x) for x in p) / math.log(len(votes))
 
 
-def select(policy, chosen, count, votes, vectors):
-    """Only indices, committee predictions and vectors are available here."""
+def consensus(group):
+    valid = Counter(x for x in group if x != '__invalid__')
+    if not valid:
+        return None
+    # Reproducible tie-break, independent of model order and hidden labels.
+    return min(valid, key=lambda x: (-valid[x], x))
+
+
+def select(policy, chosen, count, votes, vectors, revealed=()):
+    """Only previous rounds may contribute observed labels."""
     selected = list(chosen)
+    balanced = policy in ('balanced', 'balanced_hybrid')
+    counts = Counter(revealed)
+    guesses = {i: consensus(v) for i,v in votes.items()} if balanced else {}
     while len(selected) < count:
         def score(i):
             if policy == 'random':
                 return 0.0  # order is a seeded random permutation
-            h = entropy(votes[i]) if policy in ('committee', 'hybrid') else 0
+            h = entropy(votes[i]) if policy in VOTING else 0
             if policy == 'committee':
                 return h
+            if balanced:
+                guess = guesses[i]
+                deficit = 1/(1+counts[guess]) if guess is not None else 0
+                if policy == 'balanced':
+                    return deficit
             distance = (1 - max(float(vectors[i] @ vectors[j]) for j in selected))/2 if selected else 0
+            if policy == 'balanced_hybrid':
+                return (deficit + h + distance)/3
             return distance if policy == 'diversity' else (h + distance)/2
         remaining = (i for i in range(len(vectors)) if i not in selected)
-        selected.append(max(remaining, key=score))
+        winner = max(remaining, key=score)
+        selected.append(winner)
+        if balanced:
+            counts[guesses[winner]] += 1
     return selected
 
 
@@ -143,7 +173,7 @@ def experiment(lab, db, data, profile, out, config):
     references = []
     for task in lab.TASKS:
         rows = lab.prepare(data, task)
-        candidates, test = partition(lab, rows, profile)
+        candidates, test = partition(lab, rows, profile, config.get('seed', SEED))
         pools[task] = [rows[i] for i in candidates]
         samples[task] = [rows[i] for i in test]
         from sklearn.feature_extraction.text import TfidfVectorizer
@@ -167,6 +197,7 @@ def experiment(lab, db, data, profile, out, config):
         vectors[task] = embeddings(lab, pools[task])
         paths[task] = {p:[] for p in POLICIES}
     selections, ballots = [], []
+    progress = config.get('_progress') or Progress(profile, len(lab.TASKS), 1)
     for budget in budgets:
         print(f'Отбор до {budget} примеров на задачу',flush=True)
         votes = {}
@@ -174,7 +205,7 @@ def experiment(lab, db, data, profile, out, config):
         for key in MODELS:
             with session(lab,key,config['sessions']) as model:
                 for task, pool in pools.items():
-                    for policy in ('committee','hybrid'):
+                    for policy in VOTING:
                         prev = paths[task][policy]
                         for i,row in enumerate(pool):
                             if i in prev:
@@ -182,19 +213,21 @@ def experiment(lab, db, data, profile, out, config):
                             slot = votes.setdefault((task,tuple(prev),i),{})
                             if key not in slot:
                                 slot[key] = query(lab,db,model,task,row,[pool[j] for j in prev])[0]
+                            progress.step()
         for task,pool in pools.items():
             for policy in POLICIES:
                 prev = paths[task][policy]
                 predictions = {}
-                if policy in ('committee','hybrid'):
+                if policy in VOTING:
                     for i,row in enumerate(pool):
                         if i in prev:
                             continue
                         group = votes[task,tuple(prev),i]
                         predictions[i] = list(group.values())
                         ballots.append(dict(task=task,policy=policy,budget=budget,id=row[0],
-                                            entropy=entropy(predictions[i]),**group))
-                chosen = select(policy,prev,budget,predictions,vectors[task])
+                                            consensus=consensus(predictions[i]),entropy=entropy(predictions[i]),**group))
+                chosen = select(policy,prev,budget,predictions,vectors[task],
+                                [pool[j][2] for j in prev])
                 # Simulate the oracle only after selecting the new batch.
                 for j in chosen[len(prev):]:
                     selections.append(dict(task=task,policy=policy,budget=budget,
@@ -218,6 +251,7 @@ def experiment(lab, db, data, profile, out, config):
                         truth, answers, elapsed = [], [], []
                         for n,row in enumerate(samples[task],1):
                             y,seconds,cached = query(lab,db,model,task,row,demos)
+                            progress.step()
                             truth.append(row[2])
                             answers.append(y)
                             elapsed.append(seconds)
@@ -242,10 +276,19 @@ def experiment(lab, db, data, profile, out, config):
     lab.csvout(out/'aulc.csv',areas)
     for task in lab.TASKS:
         lab.csvout(out/f'confusion_{task}.csv',[r for r in matrices if r['task']==task])
-    report(lab,out,metrics,areas,profile,budgets)
+    distribution = []
+    for task in lab.TASKS:
+        for k in budgets:
+            for policy in POLICIES:
+                counts = Counter(r['label'] for r in selections if r['task']==task
+                                 and r['policy']==policy and r['position']<=k)
+                for label in lab.CATS[task]:
+                    distribution.append(dict(task=task,shots=k,policy=policy,label=label,n=counts[label]))
+    lab.csvout(out/'distribution.csv',distribution)
+    report(lab,out,metrics,areas,profile,budgets,distribution)
 
 
-def report(lab,out,metrics,areas,profile,budgets):
+def report(lab,out,metrics,areas,profile,budgets,distribution):
     parts = ['''<!doctype html><html lang="ru"><meta charset="utf-8">
 <title>AirlineLab · Active In-Context Learning</title>
 <style>body{font:16px/1.5 system-ui;color:#18324a;background:#f1f5f8;max-width:980px;margin:40px auto;padding:0 12px}
@@ -257,7 +300,8 @@ h2{margin-top:42px}h3{margin:0;color:#156876}small{color:#536678}</style>
     sample = 'тестовая' if profile=='full' else 'проверочная'
     parts.append(f'<p>Режим {profile} · {sample} выборка · {metrics[0]["n"]} сообщений на задачу. '
                  'Нулевой столбец показывает общий результат без демонстраций. AULC нормирована на максимальное число примеров.</p>')
-    names = dict(random='Случайный',committee='Разногласие',diversity='Разнообразие',hybrid='Гибридный')
+    names = dict(random='Случайный',committee='Разногласие',diversity='Разнообразие',hybrid='Гибридный',
+                 balanced='Баланс',balanced_hybrid='Баланс + гибрид')
     for task,title in lab.TASKS.items():
         parts.append(f'<h2>{title}</h2>')
         if task=='negativereason':
@@ -273,11 +317,74 @@ h2{margin-top:42px}h3{margin:0;color:#156876}small{color:#536678}</style>
                     f'<td style="background:linear-gradient(to right,#c8eee5 {100*v:.2f}%,transparent 0)">{v:.3f}</td>'
                     for v in values)+f'<td>{area:.3f}</td></tr>')
             parts.append('</table></section>')
+        parts.append('<section><h3>Открытые метки в демонстрациях</h3>')
+        for k in budgets:
+            parts.append(f'<details {"open" if k==budgets[-1] else ""}><summary>{k} примеров</summary>'
+                         '<table><tr><th>Класс</th>'+''.join(f'<th>{names[p]}</th>' for p in POLICIES)+'</tr>')
+            for label in lab.CATS[task]:
+                cells = [r['n'] for r in distribution if r['task']==task and r['label']==label and r['shots']==k]
+                parts.append(f'<tr><td>{html.escape(label)}</td>'+''.join(
+                    f'<td style="background:linear-gradient(to right,#b5dafa {100*n/k}%,transparent 0)">{n}</td>'
+                    for n in cells)+'</tr>')
+            parts.append('</table></details>')
+        parts.append('</section>')
     parts.append('<small>Одна инициализация. Показатели по классам без примеров учитываются как нулевые. Полные метрики и матрицы ошибок сохранены в CSV.</small></html>')
     (out/'report.html').write_text(''.join(parts),encoding='utf-8')
 
 
+class Progress:
+    def __init__(self, profile, tasks, repeats):
+        pool,size,budgets = PROFILES[profile]
+        votes = len(VOTING)*sum(pool-k for k in (0,*budgets[:-1]))
+        self.total = repeats*len(MODELS)*tasks*(votes+size*(1+len(POLICIES)*len(budgets)))
+        self.start = self.last = time.monotonic()
+        self.done = 0
+
+    def step(self):
+        self.done += 1
+        now = time.monotonic()
+        if now-self.last >= 20 or self.done == self.total:
+            minutes = (now-self.start)*(self.total-self.done)/self.done/60
+            print(f'Общий прогресс {self.done}/{self.total} · осталось примерно {minutes:.0f} мин',flush=True)
+            self.last = now
+
+
+def summarize(lab, out, seeds):
+    from collections import defaultdict
+    grouped = defaultdict(list)
+    page = ['<!doctype html><html lang="ru"><meta charset="utf-8"><title>AirlineLab 0.4</title>'
+            '<style>body{max-width:950px;margin:40px auto;font:16px system-ui;color:#18324a}'
+            'table{border-collapse:collapse;width:100%}td,th{padding:7px;border-bottom:1px solid #cde;text-align:left}'
+            'a{color:#156876;margin-right:20px}</style><h1>Устойчивость отбора</h1>'
+            '<p>Среднее и выборочное стандартное отклонение Macro-F1. Проверочные сообщения фиксированы. '
+            'Меняется набор кандидатов. Δ рассчитана относительно случайного отбора с тем же бюджетом.</p>']
+    for seed in seeds:
+        folder = out/f'seed_{seed}'
+        page.append(f'<a href="{folder.name}/report.html">Отчёт и распределения · {seed}</a>')
+        with (folder/'metrics.csv').open(encoding='utf-8-sig') as f:
+            for r in csv.DictReader(f):
+                grouped[r['task'],r['model'],int(r['shots']),r['policy']].append(float(r['macro_f1']))
+    rows = []
+    for task,title in lab.TASKS.items():
+        page.append(f'<h2>{title}</h2><table><tr><th>Модель</th><th>Примеры</th><th>Метод</th>'
+                    '<th>Macro-F1 ± SD</th><th>Δ</th></tr>')
+        for (t,m,k,p),values in grouped.items():
+            if t != task:
+                continue
+            avg,sd = np.mean(values),np.std(values,ddof=1)
+            delta = avg-np.mean(grouped[t,m,k,'random']) if k else None
+            rows.append(dict(task=t,model=m,shots=k,policy=p,runs=len(values),
+                             mean_macro_f1=avg,sd_macro_f1=sd,delta_random=delta))
+            diff = '—' if delta is None else f'{delta:+.3f}'
+            page.append(f'<tr><td>{m}</td><td>{k}</td><td>{p}</td><td>{avg:.3f} ± {sd:.3f}</td><td>{diff}</td></tr>')
+        page.append('</table>')
+    lab.csvout(out/'summary.csv',rows)
+    (out/'report.html').write_text(''.join(page)+'</html>',encoding='utf-8')
+
+
 def run(lab,profile):
+    seeds = [SEED,45,46] if profile=='repeat' else [SEED]
+    mode = 'medium' if profile=='repeat' else profile
     stamp=datetime.now().strftime('%Y%m%d_%H%M%S_%f')
     name=f'icl_{profile}_{stamp}'
     root=lab.ROOT/'results'
@@ -285,14 +392,22 @@ def run(lab,profile):
     archive_dir=root/'archives'
     archive_dir.mkdir(parents=True,exist_ok=True)
     out.mkdir()
-    config=dict(profile=profile,seed=SEED,plan=PROFILES[profile],models=MODELS,
+    config=dict(version='0.4.0',profile=profile,seeds=seeds,seed=SEED,policies=POLICIES,plan=PROFILES[mode],models=MODELS,
                 context=ICL_CONTEXT,embedding=EMBED,alpha=.5,dataset=lab.SHA,sessions=[])
     start=time.monotonic()
     config['status']='partial'
     try:
         with closing(sqlite3.connect(lab.ROOT/'.icl-cache.sqlite')) as db:
             db.execute('CREATE TABLE IF NOT EXISTS calls (id TEXT PRIMARY KEY,label TEXT,seconds REAL)')
-            experiment(lab,db,lab.read_input(),profile,out,config)
+            data = lab.read_input()
+            progress = Progress(mode,len(lab.TASKS),len(seeds))
+            for seed in seeds:
+                folder = out if len(seeds)==1 else out/f'seed_{seed}'
+                folder.mkdir(exist_ok=True)
+                print(f'Выбор кандидатов · seed {seed}',flush=True)
+                experiment(lab,db,data,mode,folder,dict(config,seed=seed,_progress=progress))
+            if len(seeds)>1:
+                summarize(lab,out,seeds)
         config['status']='ok'
     finally:
         config['seconds']=time.monotonic()-start
@@ -300,9 +415,9 @@ def run(lab,profile):
         suffix='' if config['status']=='ok' else '_partial'
         target=archive_dir/f'AirlineLab_{name}{suffix}.zip'
         with ZipFile(target,'x',ZIP_DEFLATED) as z:
-            for path in out.iterdir():
+            for path in out.rglob('*'):
                 if path.suffix in ('.csv','.html','.json') and path.is_file() and not path.is_symlink():
-                    z.write(path,path.name)
+                    z.write(path,path.relative_to(out))
         print('Архив:',target)
     if os.name=='nt':
         os.startfile(str(archive_dir))

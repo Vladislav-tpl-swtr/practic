@@ -75,11 +75,34 @@ class ActiveTests(unittest.TestCase):
             def read(name):
                 return list(csv.DictReader((out/name).read_text(encoding='utf-8-sig').splitlines()))
             metrics=read('metrics.csv')
-            self.assertEqual(len(metrics),39)
-            self.assertEqual(len(read('aulc.csv')),12)
+            self.assertEqual(len(metrics),57)
+            self.assertEqual(len(read('aulc.csv')),18)
             demos=read('selected.csv')
             tests=read('predictions.csv')
             self.assertFalse({x['id'] for x in demos}&{x['id'] for x in tests})
             for policy in aicl.POLICIES:
                 self.assertEqual(len({x['id'] for x in demos if x['policy']==policy}),12)
-            self.assertEqual(len(tests),39*30)
+            self.assertEqual(len(tests),57*30)
+
+    def test_deficit_and_batch(self):
+        v=np.eye(5)
+        votes={i:[label]*3 for i,label in enumerate('aabbc')}
+        for policy in ('balanced','balanced_hybrid'):
+            chosen=aicl.select(policy,[],3,votes,v)
+            self.assertEqual(chosen,[0,2,4])
+            # The first prediction was wrong. Its revealed label is b.
+            self.assertEqual(aicl.select(policy,[0],2,votes,v,['b']),[0,1])
+        self.assertIsNone(aicl.consensus(['__invalid__']*3))
+        self.assertEqual(aicl.consensus(['b','a','c']),'a')
+        self.assertEqual(aicl.consensus(['b','b','a']),'b')
+
+    def test_repeated_pools(self):
+        rows=[(str(i),'text',str(i%10)) for i in range(6500)]
+        pool,validation=aicl.partition(lab,rows,'medium')
+        _,test=aicl.partition(lab,rows,'full')
+        for seed in [45,46]:
+            other,check=aicl.partition(lab,rows,'medium',seed)
+            self.assertEqual(check,validation)
+            self.assertNotEqual(pool,other)
+            self.assertFalse(set(other)&set(test+check))
+            self.assertEqual(len(set(other)),80)
