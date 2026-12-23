@@ -1,4 +1,4 @@
-# AirlineLab 0.2.0
+# AirlineLab 0.2.1
 
 Программа для исследования активного обучения на [Twitter US Airline Sentiment](https://www.kaggle.com/datasets/crowdflower/twitter-airline-sentiment). Она определяет тональность сообщения и отдельно классифицирует причину жалобы среди негативных сообщений.
 
@@ -27,7 +27,9 @@
 |---|---|---:|
 | [Qwen3-VL-4B-Instruct](https://huggingface.co/lmstudio-community/Qwen3-VL-4B-Instruct-GGUF/tree/main) | `Qwen3-VL-4B-Instruct-Q4_K_M.gguf` | 2,50 ГБ |
 | [Bonsai 27B](https://huggingface.co/lmstudio-community/Bonsai-27B-GGUF/tree/main) | `Bonsai-27B-Q1_0.gguf` | 3,80 ГБ |
-| [Gemma 4 12B](https://huggingface.co/lmstudio-community/gemma-4-12B-it-GGUF/tree/main) | `gemma-4-12B-it-Q4_K_M.gguf` | 7,38 ГБ |
+| [Gemma 4 E4B](https://huggingface.co/lmstudio-community/gemma-4-E4B-it-GGUF/tree/main) | `gemma-4-E4B-it-Q4_K_M.gguf` | 5,34 ГБ |
+
+В [карточке Gemma 4 E4B](https://lmstudio.ai/models/google/gemma-4-e4b) указаны 7,9 млрд параметров всего и эффективный размер 4 млрд. Для воспроизводимости указывайте в отчёте полное имя модели и квантование.
 
 Указаны размеры основных файлов без проекторов изображений, кеша контекста и рабочих буферов. На RX 5700 XT с 8 ГБ видеопамяти начните с доступного движка llama.cpp Vulkan. Если памяти мало, уменьшите число слоёв на GPU. Поддержка конкретной версии Q1_0 зависит от движка и драйвера. В режиме 5 сравнивайте время на сообщение и ошибки формата. Модели отличаются архитектурой и квантованием, поэтому по этому сравнению нельзя выделить эффект числа параметров.
 

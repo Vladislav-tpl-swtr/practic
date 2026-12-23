@@ -8,8 +8,8 @@ AirlineLab | Twitter US Airline Sentiment
    Загружайте одну модель за раз. Контекст 2048, параллелизм 1. Используйте файлы GGUF.
    Qwen3-VL-4B-Instruct Q4_K_M — https://lmstudio.ai/models/qwen/qwen3-vl-4b
    Bonsai-27B Q1_0 — https://lmstudio.ai/models/prism-ml/bonsai-27b
-   Gemma 4 12B Q4_K_M — https://lmstudio.ai/models/google/gemma-4-12b
-   Для Bonsai и Gemma выключите Enable Thinking. В версии 0.2.0 лимит ответа равен
+   Gemma 4 E4B Q4_K_M — https://lmstudio.ai/models/google/gemma-4-e4b
+   Для Bonsai и Gemma выключите Enable Thinking. В версии 0.2.1 лимит ответа равен
    512 токенам. Ответ должен содержать один объект JSON с полем label.
    Сборка Bonsai от lmstudio-community предназначена для работы без отдельной модели DFlash.
    Файл проектора изображений mmproj для текста не нужен.
