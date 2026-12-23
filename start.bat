@@ -6,28 +6,35 @@ set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 if not defined AIRLINELAB_GPU set "AIRLINELAB_GPU=max"
 set "MODE="
+if /I "%~1"=="icl-quick" set "MODE=icl-quick"
+if /I "%~1"=="icl-pilot" set "MODE=icl-pilot"
+if /I "%~1"=="icl-full" set "MODE=icl-full"
+if defined MODE goto ready
 if /I "%~1"=="check-all" (
  set "MODE=check-all"
- echo AirlineLab 0.2.4 - Model Check: Qwen, Gemma, Bonsai.
+ echo AirlineLab 0.3.0 - Model Check: Qwen, Gemma, Bonsai.
  goto ready
 )
 if /I "%~1"=="pilot-all" (
  set "MODE=pilot-all"
- echo AirlineLab 0.2.4 - Pilot: Qwen, Gemma, Bonsai. Switching models automatically.
+ echo AirlineLab 0.3.0 - Pilot: Qwen, Gemma, Bonsai. Switching models automatically.
  goto ready
 )
 echo.
-echo  AirlineLab 0.2.4   /   Twitter US Airline Sentiment
+echo  AirlineLab 0.3.0   /   Twitter US Airline Sentiment
 echo.
 echo  1   Speed test - LM Studio, 30 messages + 3 warm-ups
 echo  2   Baseline - no LM Studio, 3 runs, 100 to 500 labels
-echo  3   Pilot - LM Studio, 1 run, 100 to 200 labels
-echo  4   Full - LM Studio, 3 runs, 100 to 500 labels
+echo  3   Legacy Pilot - LM Studio, 1 run, 100 to 200 labels
+echo  4   Legacy Full - LM Studio, 3 runs, 100 to 500 labels
 echo  5   Model check - 35 fixed prompts + 2 warm-ups, both tasks
 echo.
-choice /C 12345 /N /M "Choose 1, 2, 3, 4 or 5: "
+echo  6   Active ICL - quick check (3 shots)
+echo  7   Active ICL - pilot (3, 6, 12 shots)
+echo  8   Active ICL - full (1000 test messages per task)
+choice /C 12345678 /N /M "Choose 1-8: "
 if errorlevel 255 goto fail
-if errorlevel 5 (set "MODE=check") else if errorlevel 4 (set "MODE=full") else if errorlevel 3 (set "MODE=pilot") else if errorlevel 2 (set "MODE=base") else if errorlevel 1 (set "MODE=speed")
+if errorlevel 8 (set "MODE=icl-full") else if errorlevel 7 (set "MODE=icl-pilot") else if errorlevel 6 (set "MODE=icl-quick") else if errorlevel 5 (set "MODE=check") else if errorlevel 4 (set "MODE=full") else if errorlevel 3 (set "MODE=pilot") else if errorlevel 2 (set "MODE=base") else if errorlevel 1 (set "MODE=speed")
 if not defined MODE goto fail
 :ready
 set "PYCMD="

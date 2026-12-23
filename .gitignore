@@ -21,3 +21,5 @@ Tweets.csv
 cache_*.jsonl
 results/
 *.log
+
+.icl-cache*

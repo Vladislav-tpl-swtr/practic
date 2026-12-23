@@ -101,10 +101,10 @@ def locate_lms():
                        'Для работы с настройками GPU самой LM Studio задайте AIRLINELAB_GPU=studio.')
 
 
-def load_cli(exe, key, gpu):
+def load_cli(exe, key, gpu, context):
     if not key or key.startswith('-'):
         raise ValueError('Некорректный ключ модели.')
-    command = [exe, 'load', key, '--gpu', gpu, '--context-length', str(CONTEXT), '--yes']
+    command = [exe, 'load', key, '--gpu', gpu, '--context-length', str(context), '--yes']
     try:
         result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
                                 timeout=240, encoding='utf-8', errors='replace')
@@ -128,7 +128,7 @@ def reasoning_setting(key, item):
     return None
 
 
-def activate(api, key, selected):
+def activate(api, key, selected, context=CONTEXT):
     catalog = inventory(api)
     if key not in catalog:
         raise RuntimeError('Модель больше не доступна в LM Studio: ' + key)
@@ -144,11 +144,11 @@ def activate(api, key, selected):
                 unload(api, inst['id'])
             else:
                 print('Оставляю постороннюю модель в памяти:', inst['id'])
-    print(f'Загружаю {key}, контекст {CONTEXT}, запрос GPU: {gpu}', flush=True)
+    print(f'Загружаю {key}, контекст {context}, запрос GPU: {gpu}', flush=True)
     if exe:
-        load_cli(exe, key, gpu)
+        load_cli(exe, key, gpu, context)
     else:
-        api('/api/v1/models/load', {'model': key, 'context_length': CONTEXT,
+        api('/api/v1/models/load', {'model': key, 'context_length': context,
                                     'echo_load_config': True})
     for _ in range(24):
         item = inventory(api).get(key, {})
@@ -161,7 +161,7 @@ def activate(api, key, selected):
     ident = active[0]['id']
     config = active[0].get('config') or {}
     actual = config.get('context_length')
-    if actual != CONTEXT:
+    if actual != context:
         unload(api, ident)
-        raise RuntimeError(f'Для {key} ожидался контекст {CONTEXT}, сервер сообщил {actual}.')
+        raise RuntimeError(f'Для {key} ожидался контекст {context}, сервер сообщил {actual}.')
     return LoadedModel(ident, quant(item), actual, reasoning, gpu)
