@@ -4,6 +4,7 @@ from pathlib import Path
 from datetime import datetime
 from collections import defaultdict
 import model_queue
+import result_archive
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / 'Tweets.csv'
@@ -337,47 +338,65 @@ def main():
     if batch:
         print('Очередь:', ' → '.join(keys), flush=True)
         print('Сводка:', summary)
-    for position, key in enumerate(keys, 1):
-        m = None
-        out = folder/(mode+'_'+datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
-        out.mkdir()
-        if key:
-            print(f'[{position}/{len(keys)}] {key}', flush=True)
-        entry = dict(model=key, folder=out.name, status='interrupted', seconds='', error='')
-        started = time.monotonic()
-        try:
+    archive = None
+    try:
+        for position, key in enumerate(keys, 1):
+            m = None
+            out = folder/(mode+'_'+datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
+            out.mkdir()
             if key:
-                m = model_queue.activate(api, key, keys)
-                observed.pop(m.ident, None)
-                print('Модель:', m.ident, m.quantization, 'Контекст:', m.context,
-                      'reasoning:', m.reasoning or 'без параметра', flush=True)
-                (out/'settings.json').write_text(json.dumps(m._asdict(), indent=2), encoding='utf-8')
-            execute(mode, data, out, m)
-            print('Готово:', out, flush=True)
-            entry['status'] = 'ok'
-        except Exception as exc:
-            entry.update(status='error', error=str(exc))
-            failed.append(key)
-            if not batch:
-                raise
-            print(f'Ошибка для {key}: {exc}', flush=True)
-        finally:
-            if m is not None:
-                try:
-                    settings = dict(m._asdict(), response_stats=observed.get(m.ident))
-                    (out/'settings.json').write_text(json.dumps(settings, indent=2), encoding='utf-8')
-                except OSError as exc:
-                    print('Не удалось записать статистику:', exc)
-            if batch:
+                print(f'[{position}/{len(keys)}] {key}', flush=True)
+            entry = dict(model=key, folder=out.name, status='interrupted', seconds='', error='')
+            started = time.monotonic()
+            try:
+                if key:
+                    m = model_queue.activate(api, key, keys)
+                    observed.pop(m.ident, None)
+                    print('Модель:', m.ident, m.quantization, 'Контекст:', m.context,
+                          'reasoning:', m.reasoning or 'без параметра', flush=True)
+                    (out/'settings.json').write_text(json.dumps(m._asdict(), indent=2), encoding='utf-8')
+                execute(mode, data, out, m)
+                print('Готово:', out, flush=True)
+                entry['status'] = 'ok'
+            except Exception as exc:
+                entry.update(status='error', error=str(exc))
+                failed.append(key)
+                if not batch:
+                    raise
+                print(f'Ошибка для {key}: {exc}', flush=True)
+            finally:
+                if m is not None:
+                    try:
+                        settings = dict(m._asdict(), response_stats=observed.get(m.ident))
+                        (out/'settings.json').write_text(json.dumps(settings, indent=2), encoding='utf-8')
+                    except OSError as exc:
+                        print('Не удалось записать статистику:', exc)
                 entry['seconds'] = round(time.monotonic()-started, 1)
                 history.append(entry)
-                try:
-                    csvout(summary, history)
-                finally:
-                    if m is not None:
-                        model_queue.unload(api, m[0])
+                if batch:
+                    try:
+                        csvout(summary, history)
+                    finally:
+                        if m is not None:
+                            try:
+                                model_queue.unload(api, m[0])
+                            except Exception as exc:
+                                entry.update(status='unload_error', error=str(exc))
+                                csvout(summary, history)
+                                raise
+    finally:
+        if history:
+            try:
+                archive = result_archive.export(folder, mode, stamp, history, len(keys))
+                print('ZIP с результатами:', archive, flush=True)
+            except Exception as exc:
+                print('Не удалось создать ZIP:', exc, 'Исходные файлы в', folder, flush=True)
+    if not archive:
+        raise RuntimeError('Архив не создан. Проверьте права на запись и свободное место.')
     if os.name=='nt':
-        os.startfile(str(folder if batch else out if mode in ('speed','check') else out/'report.html'))
+        os.startfile(str(archive.parent))
+        if not batch and (out/'report.html').is_file():
+            os.startfile(str(out/'report.html'))
     if failed:
         raise RuntimeError('Не завершены: '+', '.join(failed)+'. Подробности в '+str(summary))
 
