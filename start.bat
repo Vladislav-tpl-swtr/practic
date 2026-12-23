@@ -5,8 +5,13 @@ chcp 65001 >nul
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 set "MODE="
+if /I "%~1"=="pilot-all" (
+ set "MODE=pilot-all"
+ echo AirlineLab 0.2.2 - Pilot: Qwen, Gemma, Bonsai. Switching models automatically.
+ goto ready
+)
 echo.
-echo  AirlineLab 0.2.1   /   Twitter US Airline Sentiment
+echo  AirlineLab 0.2.2   /   Twitter US Airline Sentiment
 echo.
 echo  1   Speed test - LM Studio, 30 messages + 3 warm-ups
 echo  2   Baseline - no LM Studio, 3 runs, 100 to 500 labels
@@ -18,6 +23,7 @@ choice /C 12345 /N /M "Choose 1, 2, 3, 4 or 5: "
 if errorlevel 255 goto fail
 if errorlevel 5 (set "MODE=check") else if errorlevel 4 (set "MODE=full") else if errorlevel 3 (set "MODE=pilot") else if errorlevel 2 (set "MODE=base") else if errorlevel 1 (set "MODE=speed")
 if not defined MODE goto fail
+:ready
 set "PYCMD="
 py -3.12 -V >nul 2>&1 && set "PYCMD=py -3.12"
 if not defined PYCMD (

@@ -3,6 +3,7 @@ import os, sys, json, statistics, html, io, csv, time, hashlib, zipfile, urllib.
 from pathlib import Path
 from datetime import datetime
 from collections import defaultdict
+import model_queue
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / 'Tweets.csv'
@@ -53,19 +54,7 @@ def api(path,body=None):
     except urllib.error.HTTPError as ex:
         raise RuntimeError(f'LM Studio HTTP {ex.code} '+ex.read().decode(errors="replace")[:400]) from ex
     except OSError as ex:
-        raise RuntimeError('Проверьте сервер LM Studio на '+HOST+' и загрузку модели. '+str(ex)) from ex
-
-def model():
-    try:
-        mm=[(l['id'],m.get('quantization',{}).get('name',''),l.get('config',{}).get('context_length',''))
-            for m in api('/api/v1/models')['models'] if m.get('type')=='llm' for l in m.get('loaded_instances',[])]
-    except (RuntimeError,KeyError,AttributeError):
-        mm=[(m['id'],'','') for m in api('/v1/models')['data'] if 'embed' not in m['id'].lower()]
-    if not mm: raise RuntimeError('Загрузите модель в LM Studio.')
-    for j,item in enumerate(mm,1): print(j,*item)
-    i=int(input('Введите номер модели: ')) if len(mm)>1 else 1
-    if not 1<=i<=len(mm): raise ValueError('Проверьте номер модели.')
-    return mm[i-1]
+        raise RuntimeError('Проверьте сервер LM Studio на '+HOST+' и доступ к REST API v1. '+str(ex)) from ex
 
 class InvalidAnswer(ValueError):
     """The server responded but the model failed to give a usable label."""
@@ -281,18 +270,66 @@ svg{width:100%;font-size:14px;fill:#495e75} @media(max-width:580px){table{font-s
     parts.append('<p>Разбиение 80/20 со стратификацией, random_state = 42. Противоречивые метки и повторы текста исключены. «Эталон» обозначает исходные метки датасета. Результаты для причин условны и не учитывают ошибки первого этапа.</p></html>')
     (out/'report.html').write_text(''.join(parts),encoding='utf8')
 
-def main():
-    mode=sys.argv[1] if len(sys.argv)>1 else 'speed'
-    if mode not in ('speed','base','pilot','full','check'): raise ValueError('speed | base | pilot | full | check')
-    data=read_input()
-    m=model() if mode!='base' else None
-    out=ROOT/'results'/(mode+'_'+datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
-    out.mkdir(parents=True)
+def execute(mode, data, out, m):
     if mode=='speed': bench(data,out,m)
     elif mode=='check': check_models(data,out,m)
     else: run(data,out,m,1 if mode=='pilot' else 3,2 if mode=='pilot' else 8)
-    print('Готово:',out)
-    if os.name=='nt': os.startfile(str(out if mode in ('speed','check') else out/'report.html'))
+
+
+def main():
+    arg = sys.argv[1] if len(sys.argv)>1 else 'speed'
+    mode = 'pilot' if arg == 'pilot-all' else arg
+    if mode not in ('speed','base','pilot','full','check'):
+        raise ValueError('speed | base | pilot | pilot-all | full | check')
+    keys = [None] if mode == 'base' else model_queue.choose(api, arg == 'pilot-all')
+    if not keys:
+        return
+    data = read_input()
+    folder = ROOT/'results'
+    folder.mkdir(exist_ok=True)
+    batch = len(keys)>1
+    stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+    summary = folder/f'queue_{mode}_{stamp}.csv'
+    history = []
+    failed = []
+    if batch:
+        print('Очередь:', ' → '.join(keys), flush=True)
+        print('Сводка:', summary)
+    for position, key in enumerate(keys, 1):
+        m = None
+        out = folder/(mode+'_'+datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
+        out.mkdir()
+        if key:
+            print(f'[{position}/{len(keys)}] {key}', flush=True)
+        entry = dict(model=key, folder=out.name, status='interrupted', seconds='', error='')
+        started = time.monotonic()
+        try:
+            if key:
+                m = model_queue.activate(api, key, keys)
+                print('Модель, квантование, контекст:', *m, flush=True)
+            execute(mode, data, out, m)
+            print('Готово:', out, flush=True)
+            entry['status'] = 'ok'
+        except Exception as exc:
+            entry.update(status='error', error=str(exc))
+            failed.append(key)
+            if not batch:
+                raise
+            print(f'Ошибка для {key}: {exc}', flush=True)
+        finally:
+            if batch:
+                entry['seconds'] = round(time.monotonic()-started, 1)
+                history.append(entry)
+                try:
+                    csvout(summary, history)
+                finally:
+                    if m is not None:
+                        model_queue.unload(api, m[0])
+    if os.name=='nt':
+        os.startfile(str(folder if batch else out if mode in ('speed','check') else out/'report.html'))
+    if failed:
+        raise RuntimeError('Не завершены: '+', '.join(failed)+'. Подробности в '+str(summary))
+
 
 if __name__=='__main__':
     try: main()
