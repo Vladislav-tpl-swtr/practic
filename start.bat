@@ -6,16 +6,17 @@ set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 set "MODE="
 echo.
-echo  AirlineLab   /   Twitter US Airline Sentiment
+echo  AirlineLab 0.2.0   /   Twitter US Airline Sentiment
 echo.
 echo  1   Speed test - LM Studio, 30 messages + 3 warm-ups
 echo  2   Baseline - no LM Studio, 3 runs, 100 to 500 labels
 echo  3   Pilot - LM Studio, 1 run, 100 to 200 labels
 echo  4   Full - LM Studio, 3 runs, 100 to 500 labels
+echo  5   Model check - 35 fixed prompts + 2 warm-ups, both tasks
 echo.
-choice /C 1234 /N /M "Choose 1, 2, 3 or 4: "
+choice /C 12345 /N /M "Choose 1, 2, 3, 4 or 5: "
 if errorlevel 255 goto fail
-if errorlevel 4 (set "MODE=full") else if errorlevel 3 (set "MODE=pilot") else if errorlevel 2 (set "MODE=base") else if errorlevel 1 (set "MODE=speed")
+if errorlevel 5 (set "MODE=check") else if errorlevel 4 (set "MODE=full") else if errorlevel 3 (set "MODE=pilot") else if errorlevel 2 (set "MODE=base") else if errorlevel 1 (set "MODE=speed")
 if not defined MODE goto fail
 set "PYCMD="
 py -3.12 -V >nul 2>&1 && set "PYCMD=py -3.12"
