@@ -4,14 +4,20 @@ cd /d "%~dp0"
 chcp 65001 >nul
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
+if not defined AIRLINELAB_GPU set "AIRLINELAB_GPU=max"
 set "MODE="
+if /I "%~1"=="check-all" (
+ set "MODE=check-all"
+ echo AirlineLab 0.2.3 - Model Check: Qwen, Gemma, Bonsai.
+ goto ready
+)
 if /I "%~1"=="pilot-all" (
  set "MODE=pilot-all"
- echo AirlineLab 0.2.2 - Pilot: Qwen, Gemma, Bonsai. Switching models automatically.
+ echo AirlineLab 0.2.3 - Pilot: Qwen, Gemma, Bonsai. Switching models automatically.
  goto ready
 )
 echo.
-echo  AirlineLab 0.2.2   /   Twitter US Airline Sentiment
+echo  AirlineLab 0.2.3   /   Twitter US Airline Sentiment
 echo.
 echo  1   Speed test - LM Studio, 30 messages + 3 warm-ups
 echo  2   Baseline - no LM Studio, 3 runs, 100 to 500 labels

@@ -1,4 +1,9 @@
-"""Sequential local LM Studio model management, using native REST v1."""
+"""Load with the LM Studio CLI, inspect and unload via the local REST API."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from typing import NamedTuple
 from time import sleep
 
 PREFERRED = ('qwen/qwen3-vl-4b', 'google/gemma-4-e4b', 'prism-ml/bonsai-27b')
@@ -60,37 +65,103 @@ def unload(api, ident):
     raise RuntimeError('LM Studio ещё не выгрузила ' + ident + '. Очередь остановлена.')
 
 
+class LoadedModel(NamedTuple):
+    ident: str
+    quantization: str
+    context: int
+    reasoning: str | None
+    gpu_request: str
+
+
+def gpu_request():
+    value = os.getenv('AIRLINELAB_GPU', 'max').strip().lower()
+    if value in ('max', 'off', 'studio'):
+        return value
+    try:
+        fraction = float(value)
+        if 0 <= fraction <= 1:
+            return str(fraction)
+    except ValueError:
+        pass
+    raise ValueError('AIRLINELAB_GPU: max, off, studio или доля от 0 до 1, например 0.85.')
+
+
+def locate_lms():
+    home = Path.home()
+    exe = 'lms.exe' if os.name == 'nt' else 'lms'
+    candidates = [home / '.lmstudio' / 'bin' / exe,
+                  home / '.cache' / 'lm-studio' / 'bin' / exe]
+    for path in candidates:
+        if path.is_file():
+            return str(path)
+    path = shutil.which(exe)
+    if path:
+        return path
+    raise RuntimeError('Не найден lms. Проверьте lms --version и установку LM Studio. '
+                       'Для работы с настройками GPU самой LM Studio задайте AIRLINELAB_GPU=studio.')
+
+
+def load_cli(exe, key, gpu):
+    if not key or key.startswith('-'):
+        raise ValueError('Некорректный ключ модели.')
+    command = [exe, 'load', key, '--gpu', gpu, '--context-length', str(CONTEXT), '--yes']
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
+                                timeout=240, encoding='utf-8', errors='replace')
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError('Загрузка через lms заняла больше 240 с. Проверьте Model Server.') from exc
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip()[-550:]
+        raise RuntimeError(f'lms load не загрузил {key} (--gpu {gpu}). '
+                           f'При нехватке памяти уменьшите AIRLINELAB_GPU до 0.85. {detail}')
+
+
+def reasoning_setting(key, item):
+    capability = (item.get('capabilities') or {}).get('reasoning')
+    options = capability.get('allowed_options') if isinstance(capability, dict) else None
+    if options and 'off' in options:
+        return 'off'
+    if key in PREFERRED[1:]:
+        if options and 'off' not in options:
+            raise RuntimeError(f'{key}: сервер не поддерживает отключение Thinking. Параметры: {options}')
+        return 'off'
+    return None
+
+
 def activate(api, key, selected):
     catalog = inventory(api)
     if key not in catalog:
         raise RuntimeError('Модель больше не доступна в LM Studio: ' + key)
+    gpu = gpu_request()
+    reasoning = reasoning_setting(key, catalog[key])
+    exe = locate_lms() if gpu != 'studio' else None
+    # REST v1 does not report a reliable layer count. Reload rather than
+    # assuming that an old instance used the requested GPU fraction.
     owned = set(PREFERRED).union(selected)
-    reuse = None
     for name, item in catalog.items():
         for inst in instances(item):
-            if name not in owned:
-                print('Оставляю постороннюю модель в памяти:', inst['id'])
-                continue
-            ctx = (inst.get('config') or {}).get('context_length')
-            if name == key and ctx == CONTEXT and reuse is None:
-                reuse = inst['id']
-            else:
+            if name in owned:
                 unload(api, inst['id'])
-    if reuse:
-        print('Уже загружена:', reuse)
-        return reuse, quant(catalog[key]), CONTEXT
-    print(f'Загружаю {key}, контекст {CONTEXT}…', flush=True)
-    result = api('/api/v1/models/load', {'model': key, 'context_length': CONTEXT,
-                                         'echo_load_config': True})
-    ident = result.get('instance_id')
-    if not ident or result.get('status', 'loaded') != 'loaded':
-        raise RuntimeError('LM Studio не подтвердила загрузку ' + key)
-    actual = (result.get('load_config') or {}).get('context_length')
-    if actual is None:
+            else:
+                print('Оставляю постороннюю модель в памяти:', inst['id'])
+    print(f'Загружаю {key}, контекст {CONTEXT}, запрос GPU: {gpu}', flush=True)
+    if exe:
+        load_cli(exe, key, gpu)
+    else:
+        api('/api/v1/models/load', {'model': key, 'context_length': CONTEXT,
+                                    'echo_load_config': True})
+    for _ in range(24):
         item = inventory(api).get(key, {})
-        actual = next(((i.get('config') or {}).get('context_length')
-                       for i in instances(item) if i['id'] == ident), None)
+        active = instances(item)
+        if active:
+            break
+        sleep(.25)
+    if len(active) != 1:
+        raise RuntimeError(f'Ожидался один экземпляр {key}. LM Studio сообщает: {len(active)}.')
+    ident = active[0]['id']
+    config = active[0].get('config') or {}
+    actual = config.get('context_length')
     if actual != CONTEXT:
         unload(api, ident)
         raise RuntimeError(f'Для {key} ожидался контекст {CONTEXT}, сервер сообщил {actual}.')
-    return ident, quant(catalog[key]), actual
+    return LoadedModel(ident, quant(item), actual, reasoning, gpu)

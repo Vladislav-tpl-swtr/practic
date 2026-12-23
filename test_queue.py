@@ -1,5 +1,7 @@
 """Small offline regression tests. Run with python -m unittest test_queue."""
 import csv
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -44,7 +46,11 @@ class LocalServer:
 
 class QueueTests(unittest.TestCase):
     def setUp(self):
+        lab.observed.clear()
         self.api = LocalServer()
+        env = patch.dict(os.environ, {'AIRLINELAB_GPU':'studio'})
+        env.start()
+        self.addCleanup(env.stop)
 
     def test_select(self):
         with patch('builtins.input', side_effect=['oops', '1,3,1']):
@@ -56,13 +62,61 @@ class QueueTests(unittest.TestCase):
             queue.choose(self.api, automatic=True)
         self.assertEqual(self.api.events, [])
 
-    def test_switch_and_reuse(self):
+    def test_reload_even_when_context_matches(self):
         self.api.loaded[GEMMA] = ('old', 8192)
         m = queue.activate(self.api, GEMMA, [GEMMA])
-        self.assertEqual(m, (GEMMA + ':1', '', 2048))
+        self.assertEqual(m, queue.LoadedModel(GEMMA + ':1', '', 2048, 'off', 'studio'))
         self.assertEqual(m, queue.activate(self.api, GEMMA, [GEMMA]))
-        self.assertEqual(self.api.events, [('unload', GEMMA), ('load', GEMMA)])
+        self.assertEqual(self.api.events, [('unload', GEMMA), ('load', GEMMA)] * 2)
         self.assertIn('other', self.api.loaded)
+
+    def test_gpu_cli(self):
+        def fake_cli(cmd, **kwargs):
+            self.assertEqual(cmd, ['lms.exe', 'load', GEMMA, '--gpu', 'max',
+                                   '--context-length', '2048', '--yes'])
+            self.assertNotIn(GEMMA, self.api.loaded)
+            self.api.loaded[GEMMA] = ('abc', 2048)
+            return subprocess.CompletedProcess(cmd, 0)
+        self.api.loaded[GEMMA] = ('old', 2048)
+        with patch.dict(os.environ, {'AIRLINELAB_GPU':'max'}), \
+                patch.object(queue, 'locate_lms', return_value='lms.exe'), \
+                patch.object(subprocess, 'run', side_effect=fake_cli):
+            self.assertEqual(queue.activate(self.api, GEMMA, [GEMMA]).ident,'abc')
+        self.assertEqual(self.api.events, [('unload', GEMMA)])
+
+    def test_no_silent_fallback(self):
+        with patch.dict(os.environ, {'AIRLINELAB_GPU':'0.85'}), \
+                patch.object(queue, 'locate_lms', return_value='lms.exe'), \
+                patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([],1,'','oom')):
+            with self.assertRaisesRegex(RuntimeError,'oom'):
+                queue.activate(self.api, GEMMA, [GEMMA])
+        self.assertFalse(self.api.events)
+
+    def test_reasoning(self):
+        for key in queue.PREFERRED:
+            m = queue.activate(self.api,key,[key])
+            answer = dict(output=[dict(type='message',content='{"label":"neutral"}')],
+                          stats={'reasoning_output_tokens':0})
+            with patch.object(lab,'api',return_value=answer) as send:
+                self.assertEqual(lab.predict(m,'airline_sentiment','example')[0],'neutral')
+                path,body = send.call_args.args
+                self.assertEqual(path,'/api/v1/chat')
+                self.assertFalse(body['store'])
+                if key == QWEN:
+                    self.assertNotIn('reasoning',body)
+                else:
+                    self.assertEqual(body['reasoning'],'off')
+                answer['stats']['reasoning_output_tokens']=8
+                with self.assertRaisesRegex(RuntimeError,'Thinking'):
+                    lab.predict(m,'airline_sentiment','example')
+
+    def test_bad_labels_and_retry(self):
+        m=queue.activate(self.api,BONSAI,[BONSAI])
+        bad={'output':[dict(type='message',content='not a label')]}
+        good={'output':[dict(type='message',content='Lost Luggage')]}
+        with patch.object(lab,'api',side_effect=[bad,good]) as send:
+            self.assertEqual(lab.predict(m,'negativereason','t',retry=True)[0], 'Lost Luggage')
+            self.assertEqual(send.call_count,2)
 
     def test_pilot_recovers_after_failed_model(self):
         def simulate(mode, data, out, m):
