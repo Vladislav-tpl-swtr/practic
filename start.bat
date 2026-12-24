@@ -13,9 +13,10 @@ echo 4. Гибрид и вклад компонентов
 echo 5. Все эксперименты практики
 echo 6. Обновить последний отчёт
 echo 7. Быстрая проверка
-choice /C 1234567 /N /M "Выберите режим: "
+echo 8. Сравнение датасетов
+choice /C 12345678 /N /M "Выберите режим: "
 if errorlevel 255 goto fail
-if errorlevel 7 (set "MODE=smoke") else if errorlevel 6 (set "MODE=report") else if errorlevel 5 (set "MODE=all") else if errorlevel 4 (set "MODE=hybrid") else if errorlevel 3 (set "MODE=active") else if errorlevel 2 (set "MODE=models") else if errorlevel 1 (set "MODE=data")
+if errorlevel 8 (set "MODE=datasets") else if errorlevel 7 (set "MODE=smoke") else if errorlevel 6 (set "MODE=report") else if errorlevel 5 (set "MODE=all") else if errorlevel 4 (set "MODE=hybrid") else if errorlevel 3 (set "MODE=active") else if errorlevel 2 (set "MODE=models") else if errorlevel 1 (set "MODE=data")
 if not defined MODE exit /b 1
 :setup
 set "VENV=.venv-main3\Scripts\python.exe"
@@ -31,7 +32,11 @@ if errorlevel 1 (
  "%VENV%" -m pip install --only-binary=:all: -r requirements.txt
  if errorlevel 1 goto fail
 )
-"%VENV%" -u practice.py "%MODE%"
+if /I "%MODE%"=="datasets" (
+ "%VENV%" -u compare_datasets.py
+) else (
+ "%VENV%" -u practice.py "%MODE%"
+)
 if errorlevel 1 goto fail
 pause
 exit /b 0
