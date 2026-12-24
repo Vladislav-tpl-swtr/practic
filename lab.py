@@ -330,6 +330,9 @@ def execute(mode, data, out, m):
 
 def main():
     arg = sys.argv[1] if len(sys.argv)>1 else 'speed'
+    if arg in ('extend-20','extend-30','extend-40'):
+        import aicl
+        return aicl.run(sys.modules[__name__], 'full', int(arg.split('-')[1]))
     if arg in ('icl-quick', 'icl-pilot', 'icl-full', 'icl-medium', 'icl-repeat'):
         import aicl
         return aicl.run(sys.modules[__name__], arg[4:])

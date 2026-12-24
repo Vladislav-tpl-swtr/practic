@@ -11,19 +11,22 @@ if /I "%~1"=="icl-pilot" set "MODE=icl-pilot"
 if /I "%~1"=="icl-full" set "MODE=icl-full"
 if /I "%~1"=="icl-medium" set "MODE=icl-medium"
 if /I "%~1"=="icl-repeat" set "MODE=icl-repeat"
+if /I "%~1"=="extend-20" set "MODE=extend-20"
+if /I "%~1"=="extend-30" set "MODE=extend-30"
+if /I "%~1"=="extend-40" set "MODE=extend-40"
 if defined MODE goto ready
 if /I "%~1"=="check-all" (
  set "MODE=check-all"
- echo AirlineLab 0.5.0 - Model Check: Qwen, Gemma.
+ echo AirlineLab 0.6.0 - Model Check: Qwen, Gemma.
  goto ready
 )
 if /I "%~1"=="pilot-all" (
  set "MODE=pilot-all"
- echo AirlineLab 0.5.0 - Pilot: Qwen, Gemma. Switching models automatically.
+ echo AirlineLab 0.6.0 - Pilot: Qwen, Gemma. Switching models automatically.
  goto ready
 )
 echo.
-echo  AirlineLab 0.5.0   /   Twitter US Airline Sentiment
+echo  AirlineLab 0.6.0   /   Twitter US Airline Sentiment
 echo.
 echo  1   Speed test - LM Studio, 30 messages + 3 warm-ups
 echo  2   Baseline - no LM Studio, 3 runs, 100 to 500 labels

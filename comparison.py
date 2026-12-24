@@ -94,7 +94,7 @@ def build(lab,out,training,samples,profile,models,policies,budgets):
             rest=[i for i in lookup if i not in used]
             np.random.default_rng(44).shuffle(rest)
             order=prefix+rest
-            extra=[('ml_curve',b) for b in (30,100,300,1000,3000) if b<len(lookup)]
+            extra=[('ml_curve',b) for b in (30,100,300,1000,3000) if budgets[-1]<b<len(lookup)]
             for policy,k in plans[1:]+extra+[('full_train',len(lookup))]:
                 if policy=='full_train':
                     train=training[task]
@@ -128,6 +128,8 @@ a{color:#1555a5}small{color:#536678}</style><h1>LLM и классические 
           '<p>Причины определяются только для эталонных негативных обращений. Macro-F1 учитывает все классы, в том числе отсутствующие. Сравнения описательные.</p>']
     if (out/'details.html').exists():
         page.append('<a href="details.html">Все стратегии LLM, AULC и распределение меток</a>')
+    if k>12:
+        page.append(f'<p>Продолжение Full. Новые прогнозы только для {k} примеров. Предыдущие бюджеты импортированы. Для 0–12 использован контекст 4096, далее 12288.</p>')
     if profile=='archive':
         page.append('<p>Исторический пилот v0.3.0. Прогнозы Qwen и Gemma из сохранённого запуска. Комитет и Hybrid отбирали примеры с участием Bonsai. Классические модели пересчитаны на тех же данных в облачной среде. Замеры времени LLM и ML получены на разных компьютерах.</p>')
     constant=sum(r['status'] in ('constant','empty') for r in scores)
@@ -196,7 +198,7 @@ a{color:#1555a5}small{color:#536678}</style><h1>LLM и классические 
                 ax.axhline(values(t)[i],color=COLORS[i],ls='--',label=f'{names[i]} · {k}')
                 continue
             series=[(r['shots'],r['macro_f1']) for r in scores if r['task']==t and r['model']==m
-                    and (r['policy'] in ('ml_curve','full_train') or (r['policy']=='random' and r['shots']==k))]
+                    and (r['policy'] in ('ml_curve','full_train') or (r['policy']=='random' and r['shots']>=min(12,k)))]
             ax.plot(*zip(*series),marker='o',label=names[i],color=COLORS[i])
             hits.extend(b for b,v in series if v>=target)
         ax.set(xscale='log',ylim=(0,1.02),xlabel='Разметка для ML · логарифмическая шкала',ylabel='Macro-F1')

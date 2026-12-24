@@ -3,6 +3,7 @@ from collections import Counter
 from contextlib import contextmanager, closing
 from datetime import datetime
 import csv
+import continuation
 import hashlib
 import html
 import json
@@ -133,8 +134,8 @@ def embeddings(lab, candidates):
 
 
 @contextmanager
-def session(lab, key, settings):
-    model = mq.activate(lab.api, key, MODELS, context=ICL_CONTEXT)
+def session(lab, key, settings, context=ICL_CONTEXT):
+    model = mq.activate(lab.api, key, MODELS, context=context)
     lab.observed.pop(model.ident, None)
     try:
         yield model
@@ -172,7 +173,8 @@ def assess(lab, task, expected, predicted):
 
 
 def experiment(lab, db, data, profile, out, config):
-    _, size, budgets = PROFILES[profile]
+    _, size, budgets = config.get('plan', PROFILES[profile])
+    context = config.get('context', ICL_CONTEXT)
     mq.choose(lab.api, automatic=True)
     pools, samples, vectors, paths = {}, {}, {}, {}
     training = {}
@@ -184,16 +186,24 @@ def experiment(lab, db, data, profile, out, config):
         train, _ = lab.split(rows)
         holdout = set(test)
         training[task] = [rows[i] for i in train if i not in holdout]
-        vectors[task] = embeddings(lab, pools[task])
+
         paths[task] = {p:[] for p in POLICIES}
     selections, ballots = [], []
     progress = config.get('_progress') or Progress(profile, len(lab.TASKS), 1)
-    for budget in budgets:
+    restored = {}
+    if config.get('source'):
+        selections,ballots,restored=continuation.restore(
+            lab.ROOT/config['source'],config,pools,samples,paths,lab.CATS,VOTING)
+        progress.total=len(MODELS)*len(pools)*(len(VOTING)*(60-budgets[-2])+len(POLICIES)*size)
+        print(f'Загружено {len(restored)} прогнозов. Новый этап — {budgets[-1]} примеров.',flush=True)
+    for task in pools:
+        vectors[task] = embeddings(lab, pools[task])
+    for budget in (budgets[-1:] if restored else budgets):
         print(f'Отбор до {budget} примеров на задачу',flush=True)
         votes = {}
         # Re-evaluate the remaining unlabeled pool under each active strategy.
         for key in MODELS:
-            with session(lab,key,config['sessions']) as model:
+            with session(lab,key,config['sessions'],context) as model:
                 for task, pool in pools.items():
                     for policy in VOTING:
                         prev = paths[task][policy]
@@ -232,7 +242,7 @@ def experiment(lab, db, data, profile, out, config):
         writer = csv.writer(stream)
         writer.writerow(['task','model','policy','shots','id','expected','answer','seconds','cached'])
         for key in MODELS:
-            with session(lab,key,config['sessions']) as model:
+            with session(lab,key,config['sessions'],context) as model:
                 for task,pool in pools.items():
                     plans = [('zero',0)] + [(p,k) for k in budgets for p in POLICIES]
                     curves = {p:[] for p in POLICIES}
@@ -240,8 +250,11 @@ def experiment(lab, db, data, profile, out, config):
                         demos = [pool[j] for j in paths[task][policy][:k]] if k else []
                         truth, answers, elapsed = [], [], []
                         for n,row in enumerate(samples[task],1):
-                            y,seconds,cached = query(lab,db,model,task,row,demos)
-                            progress.step()
+                            if restored and k<budgets[-1]:
+                                y,seconds,cached=restored[task,key,policy,k,row[0]]
+                            else:
+                                y,seconds,cached = query(lab,db,model,task,row,demos)
+                                progress.step()
                             truth.append(row[2])
                             answers.append(y)
                             elapsed.append(seconds)
@@ -374,18 +387,24 @@ def summarize(lab, out, seeds):
     (out/'report.html').write_text(''.join(page)+'</html>',encoding='utf-8')
 
 
-def run(lab,profile):
+def run(lab,profile,target=None):
     seeds = [SEED,45,46] if profile=='repeat' else [SEED]
     mode = 'medium' if profile=='repeat' else profile
     stamp=datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-    name=f'icl_{profile}_{stamp}'
+    name=f'icl_{profile}_{target or 12}_{stamp}' if target else f'icl_{profile}_{stamp}'
     root=lab.ROOT/'results'
     out=root/name
     archive_dir=root/'archives'
     archive_dir.mkdir(parents=True,exist_ok=True)
     out.mkdir()
-    config=dict(version='0.5.0',profile=profile,seeds=seeds,seed=SEED,policies=POLICIES,plan=PROFILES[mode],models=MODELS,
+    config=dict(version='0.6.0',profile=profile,seeds=seeds,seed=SEED,policies=POLICIES,plan=PROFILES[mode],models=MODELS,
                 context=ICL_CONTEXT,embedding=EMBED,hybrid_weights=[1/3]*3,dataset=lab.SHA,sessions=[])
+    if target:
+        prev=continuation.previous(target)
+        source=lab.ROOT/f'resume_{prev}.zip'
+        if not source.is_file():
+            raise FileNotFoundError(f'Нужен {source.name} рядом с программой. Сначала завершите этап {prev}.')
+        config.update(source=source.name,context=12288,plan=(60,200,(3,6,*continuation.STAGES[:continuation.STAGES.index(target)+1])))
     start=time.monotonic()
     config['status']='partial'
     try:
@@ -411,6 +430,13 @@ def run(lab,profile):
                 if path.suffix in ('.csv','.html','.json','.png') and path.is_file() and not path.is_symlink():
                     z.write(path,path.relative_to(out))
         print('Архив:',target)
+        if config['status']=='ok' and profile=='full':
+            import shutil
+            dest=lab.ROOT/f"resume_{config['plan'][2][-1]}.zip"
+            tmp=dest.with_suffix('.tmp')
+            shutil.copyfile(target,tmp)
+            tmp.replace(dest)
+            print('Контрольная точка:',dest)
     if os.name=='nt':
         os.startfile(str(archive_dir))
         os.startfile(str(out/'report.html'))

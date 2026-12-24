@@ -120,3 +120,22 @@ class ActiveTests(unittest.TestCase):
         self.assertEqual(aicl.entropy(['neutral','negative']),1.)
         self.assertEqual(aicl.vote_mass(['positive','__invalid__']),{'positive':1.})
         self.assertEqual(aicl.vote_mass(['__invalid__']*2),{})
+
+    def test_stage_inputs(self):
+        import continuation
+        self.assertEqual([continuation.previous(k) for k in (20,30,40)],[12,20,30])
+        with tempfile.TemporaryDirectory() as d, patch.object(lab,'ROOT',Path(d)), patch.object(lab,'api') as api:
+            with self.assertRaisesRegex(FileNotFoundError,'resume_20'):
+                aicl.run(lab,'full',30)
+            api.assert_not_called()
+
+    def test_extension_preserves_prefix(self):
+        vectors=np.eye(60)
+        votes={i:['a','b'] for i in range(60)}
+        for policy in aicl.POLICIES:
+            prev=list(range(12))
+            for k in (20,30,40):
+                chosen=aicl.select(policy,prev,k,votes,vectors,['a']*len(prev))
+                self.assertEqual(chosen[:len(prev)],prev)
+                self.assertEqual(len(set(chosen)),k)
+                prev=chosen
