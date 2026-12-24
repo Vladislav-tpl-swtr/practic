@@ -10,7 +10,8 @@ from unittest.mock import patch
 import lab
 import model_queue as queue
 
-QWEN, GEMMA, BONSAI = queue.PREFERRED
+QWEN, GEMMA = queue.PREFERRED
+BONSAI = 'prism-ml/bonsai-27b'
 
 
 class LocalServer:
@@ -53,7 +54,7 @@ class QueueTests(unittest.TestCase):
         self.addCleanup(env.stop)
 
     def test_select(self):
-        with patch('builtins.input', side_effect=['oops', '1,3,1']):
+        with patch('builtins.input', side_effect=['oops', '1,4,1']):
             self.assertEqual(queue.choose(self.api), [QWEN, BONSAI])
         with patch('builtins.input', return_value='0'):
             self.assertEqual(queue.choose(self.api), list(queue.PREFERRED))
@@ -131,7 +132,7 @@ class QueueTests(unittest.TestCase):
                 lab.main()
             with next((Path(tmp)/'results').glob('queue_*.csv')).open(encoding='utf-8-sig') as f:
                 rows = list(csv.DictReader(f))
-            self.assertEqual([r['status'] for r in rows], ['ok', 'error', 'ok'])
+            self.assertEqual([r['status'] for r in rows], ['ok', 'error'])
             self.assertEqual(self.api.events, [(op,k) for k in queue.PREFERRED for op in ('load','unload')])
             self.assertEqual(set(self.api.loaded), {'other'})
 

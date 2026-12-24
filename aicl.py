@@ -19,12 +19,12 @@ import model_queue as mq
 
 MODELS = mq.PREFERRED
 EMBED = 'text-embedding-nomic-embed-text-v1.5'
-POLICIES = ('random', 'committee', 'diversity', 'hybrid', 'balanced', 'balanced_hybrid')
-VOTING = ('committee', 'hybrid', 'balanced', 'balanced_hybrid')
+POLICIES = ('random', 'committee', 'diversity', 'balanced_hybrid')
+VOTING = ('committee', 'balanced_hybrid')
 # Candidate pool size, evaluation sample size, cumulative label budgets.
 PROFILES = {'quick': (8, 6, (3,)), 'pilot': (24, 30, (3, 6, 12)),
-            'medium': (80, 100, (3, 6, 12)),
-            'full': (120, 1000, (3, 6, 12))}
+            'medium': (60, 100, (3, 6, 12)),
+            'full': (60, 200, (3, 6, 12))}
 SEED = 44
 ICL_CONTEXT = 4096
 
@@ -60,8 +60,13 @@ def consensus(group):
     valid = Counter(x for x in group if x != '__invalid__')
     if not valid:
         return None
-    # Reproducible tie-break, independent of model order and hidden labels.
-    return min(valid, key=lambda x: (-valid[x], x))
+    leaders = [k for k in valid if valid[k] == max(valid.values())]
+    return leaders[0] if len(leaders)==1 else None
+
+
+def vote_mass(group):
+    valid = Counter(x for x in group if x != '__invalid__')
+    return {k:n/sum(valid.values()) for k,n in valid.items()}
 
 
 def select(policy, chosen, count, votes, vectors, revealed=()):
@@ -69,17 +74,17 @@ def select(policy, chosen, count, votes, vectors, revealed=()):
     selected = list(chosen)
     balanced = policy in ('balanced', 'balanced_hybrid')
     counts = Counter(revealed)
-    guesses = {i: consensus(v) for i,v in votes.items()} if balanced else {}
+    guesses = {i: vote_mass(v) for i,v in votes.items()} if balanced else {}
     while len(selected) < count:
         def score(i):
             if policy == 'random':
                 return 0.0  # order is a seeded random permutation
-            h = entropy(votes[i]) if policy in VOTING else 0
+            h = entropy(votes[i]) if policy in (*VOTING,"hybrid") else 0
             if policy == 'committee':
                 return h
             if balanced:
                 guess = guesses[i]
-                deficit = 1/(1+counts[guess]) if guess is not None else 0
+                deficit = sum(w/(1+counts[label]) for label,w in guess.items())
                 if policy == 'balanced':
                     return deficit
             distance = (1 - max(float(vectors[i] @ vectors[j]) for j in selected))/2 if selected else 0
@@ -90,7 +95,7 @@ def select(policy, chosen, count, votes, vectors, revealed=()):
         winner = max(remaining, key=score)
         selected.append(winner)
         if balanced:
-            counts[guesses[winner]] += 1
+            counts.update(guesses[winner])
     return selected
 
 
@@ -170,30 +175,15 @@ def experiment(lab, db, data, profile, out, config):
     _, size, budgets = PROFILES[profile]
     mq.choose(lab.api, automatic=True)
     pools, samples, vectors, paths = {}, {}, {}, {}
-    references = []
+    training = {}
     for task in lab.TASKS:
         rows = lab.prepare(data, task)
         candidates, test = partition(lab, rows, profile, config.get('seed', SEED))
         pools[task] = [rows[i] for i in candidates]
         samples[task] = [rows[i] for i in test]
-        from sklearn.feature_extraction.text import TfidfVectorizer
-        from sklearn.linear_model import LogisticRegression
-        from sklearn.svm import LinearSVC
-        # The fully supervised reference has a separate, much larger label budget.
         train, _ = lab.split(rows)
         holdout = set(test)
-        train = [rows[i] for i in train if i not in holdout]
-        vec = TfidfVectorizer(ngram_range=(1,2), min_df=2, max_features=30000, sublinear_tf=True)
-        x = vec.fit_transform([row[1] for row in train])
-        xt = vec.transform([row[1] for row in samples[task]])
-        from threadpoolctl import threadpool_limits
-        with threadpool_limits(limits=1):
-            for clf in (LogisticRegression(C=5,class_weight='balanced',max_iter=400),
-                        LinearSVC(class_weight='balanced')):
-                clf.fit(x,[row[2] for row in train])
-                score=assess(lab,task,[row[2] for row in samples[task]],clf.predict(xt))
-                references.append(dict(task=task,model=type(clf).__name__,labels=len(train),n=size,**score))
-        lab.csvout(out/'supervised.csv',references)
+        training[task] = [rows[i] for i in train if i not in holdout]
         vectors[task] = embeddings(lab, pools[task])
         paths[task] = {p:[] for p in POLICIES}
     selections, ballots = [], []
@@ -286,6 +276,8 @@ def experiment(lab, db, data, profile, out, config):
                     distribution.append(dict(task=task,shots=k,policy=policy,label=label,n=counts[label]))
     lab.csvout(out/'distribution.csv',distribution)
     report(lab,out,metrics,areas,profile,budgets,distribution)
+    import comparison
+    comparison.build(lab,out,training,samples,profile,MODELS,POLICIES,budgets)
 
 
 def report(lab,out,metrics,areas,profile,budgets,distribution):
@@ -329,7 +321,7 @@ h2{margin-top:42px}h3{margin:0;color:#156876}small{color:#536678}</style>
             parts.append('</table></details>')
         parts.append('</section>')
     parts.append('<small>Одна инициализация. Показатели по классам без примеров учитываются как нулевые. Полные метрики и матрицы ошибок сохранены в CSV.</small></html>')
-    (out/'report.html').write_text(''.join(parts),encoding='utf-8')
+    (out/'details.html').write_text(''.join(parts),encoding='utf-8')
 
 
 class Progress:
@@ -392,8 +384,8 @@ def run(lab,profile):
     archive_dir=root/'archives'
     archive_dir.mkdir(parents=True,exist_ok=True)
     out.mkdir()
-    config=dict(version='0.4.0',profile=profile,seeds=seeds,seed=SEED,policies=POLICIES,plan=PROFILES[mode],models=MODELS,
-                context=ICL_CONTEXT,embedding=EMBED,alpha=.5,dataset=lab.SHA,sessions=[])
+    config=dict(version='0.5.0',profile=profile,seeds=seeds,seed=SEED,policies=POLICIES,plan=PROFILES[mode],models=MODELS,
+                context=ICL_CONTEXT,embedding=EMBED,hybrid_weights=[1/3]*3,dataset=lab.SHA,sessions=[])
     start=time.monotonic()
     config['status']='partial'
     try:
@@ -416,7 +408,7 @@ def run(lab,profile):
         target=archive_dir/f'AirlineLab_{name}{suffix}.zip'
         with ZipFile(target,'x',ZIP_DEFLATED) as z:
             for path in out.rglob('*'):
-                if path.suffix in ('.csv','.html','.json') and path.is_file() and not path.is_symlink():
+                if path.suffix in ('.csv','.html','.json','.png') and path.is_file() and not path.is_symlink():
                     z.write(path,path.relative_to(out))
         print('Архив:',target)
     if os.name=='nt':

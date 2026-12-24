@@ -6,7 +6,7 @@ import subprocess
 from typing import NamedTuple
 from time import sleep
 
-PREFERRED = ('qwen/qwen3-vl-4b', 'google/gemma-4-e4b', 'prism-ml/bonsai-27b')
+PREFERRED = ('qwen/qwen3-vl-4b', 'google/gemma-4-e4b')
 CONTEXT = 2048
 
 
@@ -33,10 +33,10 @@ def choose(api, automatic=False):
         for n, key in enumerate(keys, 1):
             status = '  [в памяти]' if instances(catalog[key]) else ''
             print(f'  {n}  {key}  {quant(catalog[key])}{status}')
-        print('  0  Qwen → Gemma → Bonsai')
-        print('При переключении выгружаются модели этой тройки и выбранные LLM.')
+        print('  0  Qwen → Gemma')
+        print('При переключении выгружаются модели этой пары и выбранные LLM.')
         while True:
-            raw = input('Номер, список через запятую или 0 для тройки (Enter — отмена): ').strip()
+            raw = input('Номер, список через запятую или 0 для пары (Enter — отмена): ').strip()
             if not raw:
                 return []
             if raw == '0':
@@ -50,7 +50,7 @@ def choose(api, automatic=False):
             print('Укажите номера из списка.')
     missing = [k for k in PREFERRED if k not in catalog]
     if missing:
-        raise RuntimeError('Для запуска тройки не найдены ' + ', '.join(missing)
+        raise RuntimeError('Для запуска пары не найдены ' + ', '.join(missing)
                            + '. Выберите доступные модели по номерам в start.bat.')
     return list(PREFERRED)
 

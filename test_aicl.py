@@ -38,7 +38,7 @@ class ActiveTests(unittest.TestCase):
         self.assertTrue(set(p)<=set(pool))
         self.assertFalse(set(pool)&set(v))
         self.assertFalse(set(pool+v)&set(t))
-        self.assertEqual(len(set(t)),1000)
+        self.assertEqual(len(set(t)),200)
 
     def test_prompt_and_cache(self):
         m=mq.LoadedModel('model','Q4',4096,'off','max')
@@ -75,14 +75,14 @@ class ActiveTests(unittest.TestCase):
             def read(name):
                 return list(csv.DictReader((out/name).read_text(encoding='utf-8-sig').splitlines()))
             metrics=read('metrics.csv')
-            self.assertEqual(len(metrics),57)
-            self.assertEqual(len(read('aulc.csv')),18)
+            self.assertEqual(len(metrics),26)
+            self.assertEqual(len(read('aulc.csv')),8)
             demos=read('selected.csv')
             tests=read('predictions.csv')
             self.assertFalse({x['id'] for x in demos}&{x['id'] for x in tests})
             for policy in aicl.POLICIES:
                 self.assertEqual(len({x['id'] for x in demos if x['policy']==policy}),12)
-            self.assertEqual(len(tests),57*30)
+            self.assertEqual(len(tests),26*30)
 
     def test_deficit_and_batch(self):
         v=np.eye(5)
@@ -93,7 +93,8 @@ class ActiveTests(unittest.TestCase):
             # The first prediction was wrong. Its revealed label is b.
             self.assertEqual(aicl.select(policy,[0],2,votes,v,['b']),[0,1])
         self.assertIsNone(aicl.consensus(['__invalid__']*3))
-        self.assertEqual(aicl.consensus(['b','a','c']),'a')
+        self.assertIsNone(aicl.consensus(['b','a']))
+        self.assertEqual(aicl.vote_mass(['a','b']),{'a':0.5,'b':0.5})
         self.assertEqual(aicl.consensus(['b','b','a']),'b')
 
     def test_repeated_pools(self):
@@ -105,4 +106,17 @@ class ActiveTests(unittest.TestCase):
             self.assertEqual(check,validation)
             self.assertNotEqual(pool,other)
             self.assertFalse(set(other)&set(test+check))
-            self.assertEqual(len(set(other)),80)
+            self.assertEqual(len(set(other)),60)
+
+    def test_constant_ml(self):
+        import comparison
+        data=[('1','first','neutral'),('2','second','neutral')]
+        for name in comparison.ML:
+            pred,_,_,status=comparison.classical(data,[('3','third','positive')],name)
+            self.assertEqual((pred,status),(['neutral'],'constant'))
+
+    def test_pair_disagreement(self):
+        self.assertEqual(len(aicl.MODELS),2)
+        self.assertEqual(aicl.entropy(['neutral','negative']),1.)
+        self.assertEqual(aicl.vote_mass(['positive','__invalid__']),{'positive':1.})
+        self.assertEqual(aicl.vote_mass(['__invalid__']*2),{})

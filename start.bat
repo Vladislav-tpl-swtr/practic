@@ -14,16 +14,16 @@ if /I "%~1"=="icl-repeat" set "MODE=icl-repeat"
 if defined MODE goto ready
 if /I "%~1"=="check-all" (
  set "MODE=check-all"
- echo AirlineLab 0.4.0 - Model Check: Qwen, Gemma, Bonsai.
+ echo AirlineLab 0.5.0 - Model Check: Qwen, Gemma.
  goto ready
 )
 if /I "%~1"=="pilot-all" (
  set "MODE=pilot-all"
- echo AirlineLab 0.4.0 - Pilot: Qwen, Gemma, Bonsai. Switching models automatically.
+ echo AirlineLab 0.5.0 - Pilot: Qwen, Gemma. Switching models automatically.
  goto ready
 )
 echo.
-echo  AirlineLab 0.4.0   /   Twitter US Airline Sentiment
+echo  AirlineLab 0.5.0   /   Twitter US Airline Sentiment
 echo.
 echo  1   Speed test - LM Studio, 30 messages + 3 warm-ups
 echo  2   Baseline - no LM Studio, 3 runs, 100 to 500 labels
@@ -31,10 +31,10 @@ echo  3   Legacy Pilot - LM Studio, 1 run, 100 to 200 labels
 echo  4   Legacy Full - LM Studio, 3 runs, 100 to 500 labels
 echo  5   Model check - 35 fixed prompts + 2 warm-ups, both tasks
 echo.
-echo  6   Active ICL - quick check (3 shots)
-echo  7   Active ICL - pilot (3, 6, 12 shots)
-echo  8   Active ICL - full (1000 test messages per task)
-echo  9   Active ICL - medium (100 validation messages per task)
+echo  6   LLM vs ML - quick check (3 shots)
+echo  7   LLM vs ML - pilot (3, 6, 12 shots)
+echo  8   LLM vs ML - full (200 test messages per task)
+echo  9   LLM vs ML - medium (100 validation messages per task)
 echo  R   Repeat medium with 3 seeds (44, 45, 46)
 choice /C 123456789R /N /M "Choose 1-9 or R: "
 if errorlevel 255 goto fail
@@ -63,7 +63,7 @@ if not exist ".venv\Scripts\python.exe" (
  if errorlevel 1 goto fail
 )
 set "VENV=.venv\Scripts\python.exe"
-"%VENV%" -c "import sklearn,numpy,scipy; assert sklearn.__version__=='1.8.0' and numpy.__version__=='2.3.5' and scipy.__version__=='1.17.0'" >nul 2>&1
+"%VENV%" -c "import sklearn,numpy,scipy,matplotlib; assert sklearn.__version__=='1.8.0' and numpy.__version__=='2.3.5' and scipy.__version__=='1.17.0'" >nul 2>&1
 if errorlevel 1 (
  "%VENV%" -m pip install --only-binary=:all: -r requirements.txt
  if errorlevel 1 goto fail
