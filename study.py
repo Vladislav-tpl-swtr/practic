@@ -47,9 +47,13 @@ def fit(name, x, y):
         return LogisticRegression(
             C=8, class_weight="balanced", max_iter=300, tol=0.0002, random_state=42
         ).fit(x, y)
-    if name == "LinearSVC" and not issparse(x):
+    if name == "LinearSVC":
         return LinearSVC(
-            C=2, class_weight="balanced", dual="auto", max_iter=3000, random_state=42
+            C=2,
+            class_weight="balanced",
+            dual="auto",
+            max_iter=20000 if issparse(x) else 3000,
+            random_state=42,
         ).fit(x, y)
     if name not in p.NAMES:
         raise ValueError(name)
